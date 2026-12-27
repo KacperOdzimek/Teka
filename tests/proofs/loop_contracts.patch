@@ -1,0 +1,115 @@
+--- a/teka/teka.h
++++ b/teka/teka.h
+@@ -880,13 +880,23 @@
+ // Slice-by-8, same result as byte by byte
+ static uint64_t tek_crc64(uint64_t length, const uint8_t* data) {
+     uint64_t crc = 0;
+-    for (; length >= 8; length -= 8, data += 8) {
++    for (; length >= 8; length -= 8, data += 8)
++        __CPROVER_assigns(length, data, crc)
++        __CPROVER_loop_invariant(length <= __CPROVER_loop_entry(length))
++        __CPROVER_loop_invariant(__CPROVER_same_object(data, __CPROVER_loop_entry(data)))
++        __CPROVER_loop_invariant(data == __CPROVER_loop_entry(data) + (__CPROVER_loop_entry(length) - length))
++        __CPROVER_decreases(length)
++    {
+         crc = TEK_CRC64_TABLE[7][(uint8_t)(crc >> 56) ^ data[0]] ^ TEK_CRC64_TABLE[6][(uint8_t)(crc >> 48) ^ data[1]]
+             ^ TEK_CRC64_TABLE[5][(uint8_t)(crc >> 40) ^ data[2]] ^ TEK_CRC64_TABLE[4][(uint8_t)(crc >> 32) ^ data[3]]
+             ^ TEK_CRC64_TABLE[3][(uint8_t)(crc >> 24) ^ data[4]] ^ TEK_CRC64_TABLE[2][(uint8_t)(crc >> 16) ^ data[5]]
+             ^ TEK_CRC64_TABLE[1][(uint8_t)(crc >>  8) ^ data[6]] ^ TEK_CRC64_TABLE[0][(uint8_t)(crc >>  0) ^ data[7]];
+     }
+-    for (uint64_t i = 0; i < length; ++i) {
++    for (uint64_t i = 0; i < length; ++i)
++        __CPROVER_assigns(i, crc)
++        __CPROVER_loop_invariant(i <= length)
++        __CPROVER_decreases(length - i)
++    {
+         crc = (crc << 8) ^ TEK_CRC64_TABLE[0][(uint8_t)(crc >> 56) ^ data[i]];
+     }
+     return crc;
+@@ -922,7 +932,12 @@
+ 
+ // Checks every byte is in the spec's allowed ASCII range [32-126]
+ static int tek_is_valid_ascii(const uint8_t* s, uint64_t length) {
+-    for (uint64_t i = 0; i < length; ++i) {
++    for (uint64_t i = 0; i < length; ++i)
++        __CPROVER_assigns(i)
++        __CPROVER_loop_invariant(i <= length)
++        __CPROVER_loop_invariant(g_byte < i ==> (s[g_byte] >= 32 && s[g_byte] <= 126))
++        __CPROVER_decreases(length - i)
++    {
+         if (s[i] < 32 || s[i] > 126) return 0;
+     }
+     return 1;
+@@ -930,7 +945,12 @@
+ 
+ // Checks every byte is zero (padding)
+ static int tek_is_zero(const uint8_t* s, uint64_t length) {
+-    for (uint64_t i = 0; i < length; ++i) {
++    for (uint64_t i = 0; i < length; ++i)
++        __CPROVER_assigns(i)
++        __CPROVER_loop_invariant(i <= length)
++        __CPROVER_loop_invariant(g_byte < i ==> s[g_byte] == 0)
++        __CPROVER_decreases(length - i)
++    {
+         if (s[i] != 0) return 0;
+     }
+     return 1;
+@@ -994,6 +1014,8 @@
+     uint64_t    checksum;
+ } tek_view_entry;
+ 
++extern tek_view_entry g_entry, g_next; // __CPROVER_ proof state
++
+ // With assumption entry exists
+ static inline tek_view_entry tek_view_read_index(const tek_viewer* view, uint32_t entry) {
+     const uint8_t* p = (const uint8_t*)view->buffer + view->index_begin + (uint64_t)entry * TEK_ENTRY_BYTES;
+@@ -1041,7 +1063,21 @@
+     // Content cursor, relative to content begin. A zero-length chunk occupies no bytes
+     uint64_t chunk_end = 0;             // End (exclusive) of the previous chunk, 0 before the first one
+ 
+-    for (uint32_t i = 0; i < view->entries; ++i) {
++    for (uint32_t i = 0; i < view->entries; ++i)
++        __CPROVER_assigns(i, name_cursor, prev_name, prev_length, chunk_end, g_ascii, g_name_is_ascii, g_names_increase)
++        __CPROVER_loop_invariant(i <= view->entries && name_cursor <= view->names_bytes && chunk_end <= view->content_bytes)
++        __CPROVER_loop_invariant(i == 0 ==> (prev_name == NULL && name_cursor == 0 && chunk_end == 0))
++        __CPROVER_loop_invariant(i > 0 ==> name_cursor >= 1u + prev_length)
++        __CPROVER_loop_invariant(i > 0 ==> prev_name == buf + view->names_begin + (name_cursor - prev_length))
++        __CPROVER_loop_invariant(i > g_index ==> (ENTRY_IS_VALID(view, g_entry) && g_name_is_ascii))
++        __CPROVER_loop_invariant(i > g_index ==> name_cursor >= NAME_END(view, g_entry))
++        __CPROVER_loop_invariant((i > g_index && g_index == 0) ==> (g_entry.name_offset == 0 && g_entry.data_offset == 0))
++        __CPROVER_loop_invariant(i == g_index + 1 ==> (name_cursor == NAME_END(view, g_entry) && chunk_end == DATA_END(g_entry)))
++        __CPROVER_loop_invariant(i == g_index + 1 ==> prev_length == NAME_LENGTH(view, g_entry))
++        __CPROVER_loop_invariant(i > g_index + 1 ==> (ENTRY_IS_VALID(view, g_next) && NEXT_IS_CANONICAL(view, g_entry, g_next)))
++        __CPROVER_loop_invariant(i > g_index + 1 ==> (g_names_increase && name_cursor - prev_length - 1 >= g_next.name_offset))
++        __CPROVER_decreases(view->entries - i)
++    {
+         tek_view_entry idx = tek_view_read_index(view, i);
+ 
+         // Name
+@@ -1178,7 +1214,11 @@
+ 
+     // Ensure chunks, unless the user opted out. Then prepare the cache, zeroed so all entries are TEK_ENTRY_NOT_VERIFIED
+     if (!info->skip_chunk_checks) {
+-        for (uint32_t i = 0; i < tmp.entries; ++i) {
++        for (uint32_t i = 0; i < tmp.entries; ++i)
++            __CPROVER_assigns(i, status)
++            __CPROVER_loop_invariant(i <= tmp.entries)
++            __CPROVER_decreases(tmp.entries - i)
++        {
+             status = tek_validate_chunk(&tmp, i);
+             if (status != tek_status_ok) return status;
+         }
+@@ -1255,7 +1295,12 @@
+     if (length > TEK_MAX_STRING) return tek_status_err_name_too_long;
+ 
+     uint32_t lo = 0, hi = view->entries;
+-    while (lo < hi) {
++    while (lo < hi)
++        __CPROVER_assigns(lo, hi, g_probe)
++        __CPROVER_loop_invariant(lo <= g_position && g_position <= hi && hi <= view->entries)
++        __CPROVER_loop_invariant(g_is_present ==> g_position < hi)
++        __CPROVER_decreases(hi - lo)
++    {
+         uint32_t mid = lo + (hi - lo) / 2;
+         const char* mid_name; uint8_t mid_len;
+ 
